@@ -3,8 +3,10 @@ name: Android CI
 on:
   push:
     branches: ["main"]
+
   pull_request:
     branches: ["main"]
+
   workflow_dispatch:
 
 permissions:
@@ -12,6 +14,7 @@ permissions:
 
 jobs:
   build:
+    name: Build Ghost Caffee
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
@@ -20,10 +23,16 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Extract Ghost Caffee project
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
           if [ -f GhostCaffee.zip ]; then
+            echo "Extracting GhostCaffee.zip..."
             unzip -o GhostCaffee.zip -d .
+          else
+            echo "GhostCaffee.zip not found."
+            exit 1
           fi
 
       - name: Set up JDK 17
@@ -38,28 +47,50 @@ jobs:
           gradle-version: '8.9'
 
       - name: Generate Gradle Wrapper if missing
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Generating Gradle Wrapper 8.9..."
             gradle wrapper --gradle-version 8.9
+          else
+            echo "Gradle Wrapper already exists."
           fi
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Verify build files
+      - name: Verify project files
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
           test -f settings.gradle
           test -f build.gradle
           test -f app/build.gradle
           test -f gradlew
           test -f gradle/wrapper/gradle-wrapper.jar
 
-      - name: Build with Gradle
+          echo "Project files verified."
+
+      - name: Show build environment
+        shell: bash
         run: |
-          ./gradlew --no-daemon --stacktrace --warning-mode all :app:assembleDebug
+          java -version
+          ./gradlew --version
+
+      - name: Build with Gradle
+        shell: bash
+        run: |
+          set -o pipefail
+
+          ./gradlew \
+            --no-daemon \
+            --stacktrace \
+            --warning-mode all \
+            :app:assembleDebug \
+            2>&1 | tee build-output.log
 
       - name: Upload APK
         if: success()
@@ -68,6 +99,16 @@ jobs:
           name: GhostCaffee-7.7.6-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GhostCaffee-Full-Build-Log
+          path: build-output.log
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload build reports
         if: always()
@@ -78,3 +119,4 @@ jobs:
             app/build/reports/
             build/reports/
           if-no-files-found: ignore
+          retention-days: 14
