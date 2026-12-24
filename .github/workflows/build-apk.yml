@@ -11,9 +11,9 @@ permissions:
 
 jobs:
   build:
-    name: Build and verify Ghost Caffee APK
+    name: Build Ghost Caffee 7.7.6 APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout source
@@ -23,8 +23,78 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -f GhostCaffee.zip
+          test -s GhostCaffee.zip
           unzip -o GhostCaffee.zip -d .
+          echo "Project archive extracted."
+          ls -la
+
+      # Pin the known-good toolchain that succeeded in Gu3.
+      # This prevents an older/wrong Gradle file inside the archive from
+      # silently restoring AGP 9.6.0 or omitting the Kotlin plugins.
+      - name: Enforce known-good Gradle configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > build.gradle <<'GRADLE'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+              id 'org.jetbrains.kotlin.plugin.compose' version '2.0.21' apply false
+          }
+          GRADLE
+
+          cat > app/build.gradle <<'GRADLE'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+              id 'org.jetbrains.kotlin.plugin.compose'
+          }
+
+          android {
+              namespace 'com.ghostcaffee.app'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.ghostcaffee.app'
+                  minSdk 24
+                  targetSdk 35
+                  versionCode 31
+                  versionName '7.7.6'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_11
+                  targetCompatibility JavaVersion.VERSION_11
+              }
+
+              kotlinOptions {
+                  jvmTarget = '11'
+              }
+
+              buildFeatures {
+                  compose true
+              }
+          }
+
+          dependencies {
+              implementation platform('androidx.compose:compose-bom:2024.12.01')
+              implementation 'androidx.activity:activity-compose:1.10.0'
+              implementation 'androidx.compose.ui:ui'
+              implementation 'androidx.compose.ui:ui-tooling-preview'
+              implementation 'androidx.compose.material3:material3'
+              implementation 'androidx.core:core:1.15.0'
+              implementation 'androidx.webkit:webkit:1.12.1'
+          }
+          GRADLE
+
+          echo '--- Effective root build.gradle ---'
+          cat build.gradle
+          echo '--- Effective app/build.gradle plugins ---'
+          sed -n '1,45p' app/build.gradle
+          grep -q "version '8.7.3'" build.gradle
+          grep -q "org.jetbrains.kotlin.android' version '2.0.21'" build.gradle
+          grep -q "org.jetbrains.kotlin.plugin.compose' version '2.0.21'" build.gradle
+          ! grep -n "9.6.0" build.gradle app/build.gradle
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -32,58 +102,75 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 35 components
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
+
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
           cache-provider: basic
 
-      - name: Verify repository root and Kotlin configuration
+      - name: Verify project and toolchain
         shell: bash
         run: |
           set -euo pipefail
-          echo "Repository root: $(pwd)"
           test -f settings.gradle
           test -f build.gradle
           test -f app/build.gradle
           test -f app/src/main/AndroidManifest.xml
           test -f app/src/main/java/com/ghostcaffee/app/MainActivity.kt
-          grep -q "org.jetbrains.kotlin.android" build.gradle
-          grep -q "org.jetbrains.kotlin.plugin.compose" build.gradle
-          grep -q "org.jetbrains.kotlin.android" app/build.gradle
-          grep -q "org.jetbrains.kotlin.plugin.compose" app/build.gradle
-          grep -q "com.ghostcaffee.app" app/build.gradle
-          echo "Project root and required Kotlin/Compose plugins are present."
-
-      - name: Show toolchain
-        run: |
+          grep -q 'com.ghostcaffee.app' app/build.gradle
+          grep -q 'org.jetbrains.kotlin.android' app/build.gradle
+          grep -q 'org.jetbrains.kotlin.plugin.compose' app/build.gradle
           java -version
           gradle --version
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          test -d "$ANDROID_HOME/platforms/android-35"
 
       - name: Build Debug APK
-        run: gradle --no-daemon :app:assembleDebug --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace :app:assembleDebug 2>&1 | tee build-output.log
 
-      - name: Verify MainActivity is inside the APK
+      - name: Verify MainActivity is packaged
         shell: bash
         run: |
           set -euo pipefail
           APK="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' | head -n 1)"
           test -n "$APK"
-          echo "Checking: $APK"
-          FOUND="false"
+          FOUND=false
           while IFS= read -r DEX; do
             if unzip -p "$APK" "$DEX" | strings | grep -Fq 'Lcom/ghostcaffee/app/MainActivity;'; then
-              FOUND="true"
+              FOUND=true
               break
             fi
           done < <(unzip -Z1 "$APK" | grep -E '^classes([0-9]+)?\.dex$')
-          if [ "$FOUND" != "true" ]; then
-            echo "::error::MainActivity was not found in APK DEX files. Refusing to publish this APK."
+          if [ "$FOUND" != true ]; then
+            echo 'MainActivity missing from DEX; APK will not be published.'
             exit 1
           fi
-          echo "Verified: com.ghostcaffee.app.MainActivity is packaged."
+          echo "Verified $APK"
+
+      - name: Upload build log if build fails
+        if: failure() && hashFiles('build-output.log') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: GhostCaffee-Build-Failure-Log
+          path: build-output.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload verified APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: GhostCaffee-7.7.6-Verified-Debug-APK
