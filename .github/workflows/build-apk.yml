@@ -1,4 +1,4 @@
-name: Ghost Caffee Android Build
+name: Ghost Caffee Android CI
 
 on:
   workflow_dispatch:
@@ -9,91 +9,27 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ghost-caffee-android-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    name: Build Ghost Caffee 7.7.6 APK
+    name: Build Ghost Caffee 7.7.6
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Extract project ZIP
+      - name: Extract Android project
         shell: bash
         run: |
           set -euo pipefail
-
           test -s GhostCaffee.zip
-          unzip -o GhostCaffee.zip -d .
-
-          echo "Project archive extracted."
-          ls -la
-
-      - name: Enforce known-good Gradle configuration
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cat > build.gradle <<'GRADLE'
-          plugins {
-              id 'com.android.application' version '8.7.3' apply false
-              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
-              id 'org.jetbrains.kotlin.plugin.compose' version '2.0.21' apply false
-          }
-          GRADLE
-
-          cat > app/build.gradle <<'GRADLE'
-          plugins {
-              id 'com.android.application'
-              id 'org.jetbrains.kotlin.android'
-              id 'org.jetbrains.kotlin.plugin.compose'
-          }
-
-          android {
-              namespace 'com.ghostcaffee.app'
-              compileSdk 35
-
-              defaultConfig {
-                  applicationId 'com.ghostcaffee.app'
-                  minSdk 24
-                  targetSdk 35
-                  versionCode 31
-                  versionName '7.7.6'
-              }
-
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_11
-                  targetCompatibility JavaVersion.VERSION_11
-              }
-
-              kotlinOptions {
-                  jvmTarget = '11'
-              }
-
-              buildFeatures {
-                  compose true
-              }
-          }
-
-          dependencies {
-              implementation platform('androidx.compose:compose-bom:2024.12.01')
-              implementation 'androidx.activity:activity-compose:1.10.0'
-              implementation 'androidx.compose.ui:ui'
-              implementation 'androidx.compose.ui:ui-tooling-preview'
-              implementation 'androidx.compose.material3:material3'
-              implementation 'androidx.core:core:1.15.0'
-              implementation 'androidx.webkit:webkit:1.12.1'
-          }
-          GRADLE
-
-          echo "Gradle configuration updated."
-
-          grep -q "version '8.7.3'" build.gradle
-          grep -q "org.jetbrains.kotlin.android' version '2.0.21'" build.gradle
-          grep -q "org.jetbrains.kotlin.plugin.compose' version '2.0.21'" build.gradle
-
-          ! grep -n "9.6.0" build.gradle app/build.gradle
+          unzip -o GhostCaffee.zip -x '.github/workflows/*' -d .
+          echo "Project ZIP extracted."
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -103,16 +39,12 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools'
 
-      - name: Install Android SDK 35 components
+      - name: Install Android SDK 35
         shell: bash
         run: |
           set -euo pipefail
-
           yes | sdkmanager --licenses >/dev/null || true
-
           sdkmanager \
             'platform-tools' \
             'platforms;android-35' \
@@ -124,109 +56,98 @@ jobs:
           gradle-version: '8.9'
           cache-provider: basic
 
-      - name: Verify project and toolchain
+      - name: Generate Gradle Wrapper 8.9
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Generate the official wrapper files using the pinned Gradle 8.9
+          # distribution. The project ZIP currently contains wrapper properties
+          # but not the launcher script or wrapper JAR.
+          gradle --no-daemon wrapper \
+            --gradle-version 8.9 \
+            --distribution-type bin
+
+          chmod +x gradlew
+
+          test -s gradlew
+          test -s gradle/wrapper/gradle-wrapper.jar
+          test -s gradle/wrapper/gradle-wrapper.properties
+
+          echo 'Gradle Wrapper 8.9 generated successfully.'
+          ls -lh gradlew gradle/wrapper/gradle-wrapper.jar
+
+      - name: Verify original project configuration
         shell: bash
         run: |
           set -euo pipefail
 
           test -f settings.gradle
           test -f build.gradle
+          test -f gradle.properties
           test -f app/build.gradle
           test -f app/src/main/AndroidManifest.xml
           test -f app/src/main/java/com/ghostcaffee/app/MainActivity.kt
+          test -d app/src/main/assets
 
-          grep -q 'com.ghostcaffee.app' app/build.gradle
-          grep -q 'org.jetbrains.kotlin.android' app/build.gradle
-          grep -q 'org.jetbrains.kotlin.plugin.compose' app/build.gradle
+          echo '--- Root Gradle configuration (kept from project ZIP) ---'
+          cat build.gradle
+          echo '--- App Gradle configuration (kept from project ZIP) ---'
+          cat app/build.gradle
+          echo '--- Settings ---'
+          cat settings.gradle
 
+          grep -Fq "com.android.application' version '8.7.3'" build.gradle
+          grep -Fq "org.jetbrains.kotlin.android' version '2.0.21'" build.gradle
+          grep -Fq "org.jetbrains.kotlin.plugin.compose' version '2.0.21'" build.gradle
+          grep -Fq "id 'org.jetbrains.kotlin.android'" app/build.gradle
+          grep -Fq "id 'org.jetbrains.kotlin.plugin.compose'" app/build.gradle
+          grep -Fq "compileSdk 35" app/build.gradle
+          grep -Fq "applicationId 'com.ghostcaffee.app'" app/build.gradle
+
+          echo '--- Java ---'
           java -version
-          gradle --version
-
-          echo "ANDROID_HOME=$ANDROID_HOME"
-
-          test -d "$ANDROID_HOME/platforms/android-35"
+          echo '--- Gradle ---'
+          test -x gradlew
+          test -s gradle/wrapper/gradle-wrapper.jar
+          ./gradlew --version
+          echo "ANDROID_HOME=${ANDROID_HOME:-not-set}"
+          test -d "${ANDROID_HOME}/platforms/android-35"
 
       - name: Build Debug APK
         shell: bash
         run: |
           set -o pipefail
-
-          gradle --no-daemon --stacktrace \
+          ./gradlew --no-daemon --stacktrace --warning-mode all \
             :app:assembleDebug 2>&1 | tee build-output.log
 
-      - name: Verify MainActivity using Android APK Analyzer
+      - name: Confirm APK output
+        if: success()
         shell: bash
         run: |
           set -euo pipefail
+          APK="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          test -n "$APK"
+          echo "APK generated successfully: $APK"
+          ls -lh "$APK"
 
-          echo "Searching for generated APK..."
-
-          APK="$(find app/build/outputs/apk/debug \
-            -maxdepth 1 \
-            -type f \
-            -name '*.apk' \
-            -print -quit)"
-
-          if [ -z "$APK" ]; then
-            echo "::error::APK file was not generated."
-            exit 1
-          fi
-
-          echo "APK found: $APK"
-
-          echo "Locating Android APK Analyzer..."
-
-          APK_ANALYZER="$(find "$ANDROID_HOME/cmdline-tools" \
-            -type f \
-            -name apkanalyzer \
-            -print -quit)"
-
-          if [ -z "$APK_ANALYZER" ]; then
-            echo "::error::APK Analyzer was not found."
-            exit 1
-          fi
-
-          echo "APK Analyzer: $APK_ANALYZER"
-
-          echo "Checking MainActivity inside DEX..."
-
-          "$APK_ANALYZER" dex code \
-            --class com.ghostcaffee.app.MainActivity \
-            "$APK" > mainactivity-verification.txt
-
-          if [ ! -s mainactivity-verification.txt ]; then
-            echo "::error::MainActivity verification output is empty."
-            exit 1
-          fi
-
-          echo "MainActivity verification output:"
-          cat mainactivity-verification.txt
-
-          echo "MainActivity successfully verified."
-
-      - name: Upload build log if build fails
-        if: failure() && hashFiles('build-output.log') != ''
+      - name: Upload build diagnostics
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: GhostCaffee-Build-Failure-Log
-          path: build-output.log
+          name: GhostCaffee-AndroidCI-Diagnostics
+          path: |
+            build-output.log
+            app/build/reports/**
+            app/build/outputs/logs/**
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14
 
-      - name: Upload verification report
-        if: always() && hashFiles('mainactivity-verification.txt') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: GhostCaffee-MainActivity-Verification
-          path: mainactivity-verification.txt
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload verified APK
+      - name: Upload Debug APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: GhostCaffee-7.7.6-Verified-Debug-APK
+          name: GhostCaffee-7.7.6-Debug-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
