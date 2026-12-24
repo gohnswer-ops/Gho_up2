@@ -149,20 +149,46 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APK="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' | head -n 1)"
-          test -n "$APK"
-          FOUND=false
-          while IFS= read -r DEX; do
-            if unzip -p "$APK" "$DEX" | strings | grep -Fq 'Lcom/ghostcaffee/app/MainActivity;'; then
-              FOUND=true
-              break
-            fi
-          done < <(unzip -Z1 "$APK" | grep -E '^classes([0-9]+)?\.dex$')
-          if [ "$FOUND" != true ]; then
-            echo 'MainActivity missing from DEX; APK will not be published.'
+          APK="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          if [ -z "$APK" ]; then
+            echo "::error::No debug APK was produced."
             exit 1
           fi
-          echo "Verified $APK"
+          echo "Checking APK: $APK"
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          mapfile -t DEX_FILES < <(unzip -Z1 "$APK" | awk '/^classes([0-9]+)?\.dex$/')
+          if [ "${#DEX_FILES[@]}" -eq 0 ]; then
+            echo "::error::No DEX files were found inside the APK."
+            exit 1
+          fi
+
+          FOUND=false
+          for DEX in "${DEX_FILES[@]}"; do
+            DEX_FILE="$TMP_DIR/$(basename "$DEX")"
+            STRINGS_FILE="$TMP_DIR/$(basename "$DEX").strings"
+            unzip -p "$APK" "$DEX" > "$DEX_FILE"
+            strings "$DEX_FILE" > "$STRINGS_FILE"
+            # Do not use grep -q in a pipe under pipefail: early exit can
+            # SIGPIPE the upstream process and create a false verification failure.
+            if grep -F 'Lcom/ghostcaffee/app/MainActivity;' "$STRINGS_FILE" >/dev/null; then
+              FOUND=true
+              echo "MainActivity found in $DEX"
+              break
+            fi
+          done
+
+          if [ "$FOUND" != true ]; then
+            echo "::error::com.ghostcaffee.app.MainActivity was not found in APK DEX files."
+            echo "DEX files inspected: ${DEX_FILES[*]}"
+            for STRINGS_FILE in "$TMP_DIR"/*.strings; do
+              [ -f "$STRINGS_FILE" ] || continue
+              grep -E 'MainActivity|ghostcaffee/app' "$STRINGS_FILE" | head -n 30 || true
+            done
+            exit 1
+          fi
+          echo "Verified: com.ghostcaffee.app.MainActivity is packaged in $APK"
 
       - name: Upload build log if build fails
         if: failure() && hashFiles('build-output.log') != ''
