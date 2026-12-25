@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Ghost Caffee 7.7.6
+    name: Build Ghost Caffee 7.7.9
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -19,13 +19,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # The uploaded ZIP may contain either:
-      #   settings.gradle
-      # or:
-      #   GhostCaffee/settings.gradle
-      # Extract to a temporary directory, detect the real project root,
-      # then copy its contents into the repository root without replacing
-      # this repository's active GitHub Actions workflow.
       - name: Extract GhostCaffee project
         shell: bash
         run: |
@@ -42,8 +35,6 @@ jobs:
 
           rm -rf "$EXTRACT_DIR"
           mkdir -p "$EXTRACT_DIR"
-
-          echo "Extracting project archive into temporary directory..."
           unzip -q -o "$ARCHIVE" -d "$EXTRACT_DIR"
 
           if [ -f "$EXTRACT_DIR/settings.gradle" ]; then
@@ -54,7 +45,6 @@ jobs:
             SETTINGS_FILE="$(find "$EXTRACT_DIR" -mindepth 2 -maxdepth 5 -type f -name settings.gradle -print -quit || true)"
             if [ -z "$SETTINGS_FILE" ]; then
               echo "::error::Could not locate settings.gradle in GhostCaffee.zip."
-              echo "Archive contents (first 200 entries):"
               find "$EXTRACT_DIR" -maxdepth 5 -type f | head -200
               exit 1
             fi
@@ -70,20 +60,15 @@ jobs:
             fi
           done
 
-          echo "Copying project files into repository root..."
           rsync -a \
             --exclude='/.github/workflows/***' \
             --exclude='/GhostCaffee.zip' \
             "$PROJECT_ROOT/" "$GITHUB_WORKSPACE/"
 
-          echo "Project root contents:"
-          ls -la "$GITHUB_WORKSPACE"
-
           test -f "$GITHUB_WORKSPACE/settings.gradle"
           test -f "$GITHUB_WORKSPACE/build.gradle"
           test -f "$GITHUB_WORKSPACE/app/build.gradle"
           test -f "$GITHUB_WORKSPACE/app/src/main/AndroidManifest.xml"
-
           echo "Project extraction completed successfully."
 
       - name: Set up JDK 17
@@ -111,7 +96,6 @@ jobs:
           gradle-version: '8.9'
           cache-provider: basic
 
-      # Check the project configuration instead of overwriting it.
       - name: Verify project Gradle configuration
         shell: bash
         run: |
@@ -129,7 +113,7 @@ jobs:
           grep -Fq "org.jetbrains.kotlin.plugin.compose' version '2.0.21'" build.gradle
           grep -Fq "namespace 'com.ghostcaffee.app'" app/build.gradle
           grep -Fq "compileSdk 35" app/build.gradle
-          grep -Fq "applicationId 'com.ghostcaffee.app'" app/build.gradle
+          grep -Fq "applicationId 'com.moonnightchatotaku.tn'" app/build.gradle
 
           test -f app/src/main/java/com/ghostcaffee/app/MainActivity.kt
           test -d "$ANDROID_HOME/platforms/android-35"
@@ -172,7 +156,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: GhostCaffee-7.7.6-Debug-APK
+          name: GhostCaffee-7.7.9-Debug-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
